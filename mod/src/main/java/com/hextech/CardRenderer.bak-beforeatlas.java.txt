@@ -1,0 +1,365 @@
+package com.hextech;
+
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.Font;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.renderer.RenderPipelines;
+import net.minecraft.client.renderer.texture.TextureAtlas;
+import net.minecraft.client.renderer.texture.TextureAtlasSprite;
+import net.minecraft.client.resources.model.sprite.SpriteId;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.resources.Identifier;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+
+/**
+ * 卡面绘制：五档真实材质边框（vanilla blocks 图集 sprite）+ 代码填字。
+ *
+ * 边框材质直接取 blocks 图集里已 stitch 的方块 sprite：
+ *   普通=石头 / 稀有=钻石块 / 传说=下界合金块 / 夯级=末地传送门 / 专属=金块
+ * 这些 sprite 的 GpuTextureView 由资源重载统一建立（与物品图标同一机制），
+ * 不依赖任何独立纹理注册，因此不会构造期崩溃、也不会紫黑缺失贴图。
+ *
+ * 版式（2x 坐标基准 380x452，绘制时按实际卡宽高等比缩放）：
+ *   稀有度横幅 (32,30,316,28) → 卡名区 (y64,h40) → 插画区 (36,108,308,150)
+ *   → 类别行 (y266,h26) → 描述框 (32,296,316,126)
+ * 材质铺底 + 半透明遮罩，卡名/类别/描述全部由本类绘制，文字永远清晰。
+ */
+public final class CardRenderer {
+
+    /** 贴图原始尺寸（2x） */
+    public static final int TEX_W = 380;
+    public static final int TEX_H = 452;
+
+    // 贴图内各区域（2x 坐标）
+    private static final int BANNER_X = 32, BANNER_Y = 30, BANNER_W = 316, BANNER_H = 28;
+    private static final int NAME_Y = 64, NAME_H = 40;
+    private static final int ART_X = 36, ART_Y = 108, ART_W = 308, ART_H = 150;
+    private static final int CAT_Y = 266, CAT_H = 26;
+    private static final int DESC_X = 32, DESC_Y = 296, DESC_W = 316, DESC_H = 126;
+
+    /**
+     * 卡面边框直接用 vanilla blocks 图集里已 stitch 的真实方块材质 sprite。
+     * 这些 sprite 的 GpuTextureView 由 AtlasManager 在资源重载时统一建立，
+     * 和物品图标（items 图集）同一套机制，100% 就绪——不像独立纹理那样
+     * 需要手动注册（构造期注册会崩、tick 期注册会紫黑）。
+     */
+    private static final Identifier SPR_COMMON =
+            Identifier.parse("minecraft:block/stone");            // 普通·石头
+    private static final Identifier SPR_RARE =
+            Identifier.parse("minecraft:block/diamond_block");    // 稀有·钻石
+    private static final Identifier SPR_LEGENDARY =
+            Identifier.parse("minecraft:block/netherite_block");  // 传说·下界合金
+    private static final Identifier SPR_ULTIMATE =
+            Identifier.parse("minecraft:block/end_portal_frame_top"); // 夯级·末地传送门
+    private static final Identifier SPR_EXCLUSIVE =
+            Identifier.parse("minecraft:block/gold_block");       // 专属·金块
+
+    private static final int COL_TEXT = 0xFFFFFFFF;
+    private static final int COL_GRAY = 0xFFAAAAAA;
+    private static final int COL_GOLD = 0xFFFFD700;
+    private static final int COL_GREEN = 0xFF66DD66;
+    private static final int COL_RED = 0xFFFF6666;
+    private static final int COL_YELLOW = 0xFFFFD24A;
+
+    private CardRenderer() {}
+
+    /** 按稀有度取边框材质 sprite；专属卡用金块档 */
+    private static Identifier spriteFor(Card card) {
+        if (card.isExclusive()) {
+            return SPR_EXCLUSIVE;
+        }
+        switch (card.rarity) {
+            case ULTIMATE: return SPR_ULTIMATE;
+            case LEGENDARY: return SPR_LEGENDARY;
+            case RARE: return SPR_RARE;
+            default: return SPR_COMMON;
+        }
+    }
+
+    /**
+     * 从 blocks 图集取已 stitch 的 sprite。纹理视图由资源重载统一建立，100% 就绪。
+     * 找不到时返回 null，draw 会退化为纯色边框（仍能显示，绝不紫黑）。
+     */
+    private static TextureAtlasSprite atlasSprite(Identifier spriteId) {
+        try {
+            Minecraft mc = Minecraft.getInstance();
+            SpriteId sid = new SpriteId(TextureAtlas.LOCATION_BLOCKS, spriteId);
+            return mc.getAtlasManager().get(sid);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /** 2x 贴图坐标 → 实际卡内坐标 */
+    private static int sx(int v, int cardW) {
+        return v * cardW / TEX_W;
+    }
+
+    private static int sy(int v, int cardH) {
+        return v * cardH / TEX_H;
+    }
+
+    /**
+     * 绘制一张完整卡面（边框贴图 + 文字）。
+     *
+     * @param x,y  卡左上角
+     * @param w,h  卡实际宽高（贴图等比缩放到此尺寸）
+     * @param hover 悬停高亮
+     */
+    public static void draw(GuiGraphicsExtractor g, Font font, Card card,
+                            int x, int y, int w, int h, boolean hover) {
+        // 1) 边框材质：用 vanilla blocks 图集里已加载的真实方块材质铺满整张卡，
+        //    再叠一层半透明深色遮罩保证文字可读。sprite 视图由资源重载统一建立，
+        //    和物品图标同一机制，不会紫黑、也不需要任何手动纹理注册。
+        int frameColor = card.rarityColor();
+        TextureAtlasSprite sprite = atlasSprite(spriteFor(card));
+        if (sprite != null) {
+            g.blitSprite(RenderPipelines.GUI_TEXTURED, sprite, x, y, w, h);
+        } else {
+            // 兜底：sprite 取不到时用纯稀有度色铺底（仍能显示，绝不紫黑）
+            g.fill(x, y, x + w, y + h, frameColor);
+        }
+        // 半透明深色遮罩：令后续文字/物品图标在材质上清晰可读（0xC8 = 78% 不透明）
+        g.fill(x, y, x + w, y + h, 0xC8101010);
+
+        // 稀有度色边框（外圈描边）
+        int edge = Math.max(2, w / 48);
+        g.fill(x, y, x + w, y + edge, frameColor);
+        g.fill(x, y + h - edge, x + w, y + h, frameColor);
+        g.fill(x, y, x + edge, y + h, frameColor);
+        g.fill(x + w - edge, y, x + w, y + h, frameColor);
+
+        // 悬停：外圈金色描边
+        if (hover) {
+            g.fill(x - 2, y - 2, x + w + 2, y - 1, COL_GOLD);
+            g.fill(x - 2, y + h + 1, x + w + 2, y + h + 2, COL_GOLD);
+            g.fill(x - 2, y - 1, x - 1, y + h + 1, COL_GOLD);
+            g.fill(x + w + 1, y - 1, x + w + 2, y + h + 1, COL_GOLD);
+        }
+
+        // 2) 稀有度横幅（底色块 + 文字）
+        int bx = x + sx(BANNER_X, w), by = y + sy(BANNER_Y, h);
+        int bw = sx(BANNER_W, w), bh = sy(BANNER_H, h);
+        g.fill(bx, by, bx + bw, by + bh, 0xD0000000);
+        g.fill(bx, by, bx + bw, by + 1, frameColor);
+        g.fill(bx, by + bh - 1, bx + bw, by + bh, frameColor);
+        String label = plain(card.rarityLabel());
+        g.centeredText(font, label, bx + bw / 2, by + (bh - 8) / 2, card.rarityColor());
+
+        // 3) 卡名（居中，稀有度色）
+        int nameY = y + sy(NAME_Y, h) + (sy(NAME_H, h) - 8) / 2;
+        g.centeredText(font, card.name, x + w / 2, nameY, nameColor(card));
+
+        // 4) 插画区：按类型画一个像素标记（贴图已留空）
+        int ax = x + sx(ART_X, w), ay = y + sy(ART_Y, h);
+        int aw = sx(ART_W, w), ah = sy(ART_H, h);
+        drawArt(g, card, ax, ay, aw, ah);
+
+        // 5) 类别行（图标 + 黄字）
+        int cy = y + sy(CAT_Y, h) + (sy(CAT_H, h) - 8) / 2;
+        String cat = categoryText(card);
+        int catW = font.width(cat);
+        int iconX = x + w / 2 - (catW + 12) / 2;
+        g.fill(iconX, cy + 2, iconX + 6, cy + 8, COL_YELLOW);
+        g.text(font, cat, iconX + 12, cy, COL_YELLOW);
+
+        // 6) 描述框（底色块 + 按 / 拆正负面，绿/红）
+        int dboxX = x + sx(DESC_X, w), dboxY = y + sy(DESC_Y, h);
+        int dboxW = sx(DESC_W, w), dboxH = sy(DESC_H, h);
+        g.fill(dboxX, dboxY, dboxX + dboxW, dboxY + dboxH, 0xC8080808);
+        g.fill(dboxX, dboxY, dboxX + dboxW, dboxY + 1, 0xFF9A9A9A);
+        g.fill(dboxX, dboxY + dboxH - 1, dboxX + dboxW, dboxY + dboxH, 0xFF9A9A9A);
+        int dx = dboxX + 6, dy = dboxY + 5;
+        int maxW = dboxW - 12;
+        int[] cursor = new int[] { dy };
+        String[] lines = card.desc.split(" / ");
+        for (String line : lines) {
+            boolean negative = line.contains("−") || line.contains("-")
+                    || (line.contains("耗") && !line.contains("不"))
+                    || (line.contains("受伤") && (line.contains("+") || line.contains("＋")));
+            wrap(g, font, line, dx, cursor, maxW, negative ? COL_RED : COL_GREEN, 11);
+            cursor[0] += 2;
+        }
+    }
+
+    /**
+     * 插画区：用物品图标代替（真实 MC 物品渲染，带光照/立体感）。
+     * 图标按卡名/奖励物品映射，放大到插画区高度，居中绘制。
+     */
+    private static void drawArt(GuiGraphicsExtractor g, Card card, int x, int y, int w, int h) {
+        if (w < 16 || h < 16) {
+            return;
+        }
+        ItemStack icon = iconFor(card);
+        if (icon == null || icon.isEmpty()) {
+            return;
+        }
+        // 图标放大：填满插画区高度的 ~78%（16px 原图 -> 约 40~56px）
+        float scale = Math.max(1.0F, (h * 0.78F) / 16.0F);
+        int cx = x + w / 2;
+        int cy = y + h / 2;
+        try {
+            org.joml.Matrix3x2fStack pose = g.pose();
+            pose.pushMatrix();
+            pose.translate(cx, cy);
+            pose.scale(scale, scale);
+            // 物品图标以左上角为原点绘制 16x16，平移 -8 让它居中
+            g.item(icon, -8, -8);
+            pose.popMatrix();
+        } catch (Throwable ignored) {
+            // 极端情况下（客户端物品渲染器未就绪）回退为稀有度色方块
+            int r = Math.min(w, h) / 2 - 4;
+            if (r > 0) {
+                g.fill(cx - r, cy - r, cx + r, cy + r, card.rarityColor());
+            }
+        }
+    }
+
+    /**
+     * 给卡挑一个物品图标：
+     * 1) 卡自带 grantItems（如 diamond_sword:1）-> 用第一个物品
+     * 2) 否则按卡名关键词匹配
+     * 3) 兜底按稀有度给通用图标
+     */
+    private static ItemStack iconFor(Card card) {
+        // 1) 卡自带的奖励物品
+        if (card.grantItems != null) {
+            for (String spec : card.grantItems) {
+                if (spec == null || spec.isEmpty()) {
+                    continue;
+                }
+                String[] parts = spec.split(":");
+                if (parts.length >= 2) {
+                    Item item = itemById(parts[0], parts[1]);
+                    if (item != null) {
+                        return new ItemStack(item);
+                    }
+                }
+            }
+        }
+
+        // 2) 卡名关键词
+        Item item = iconByName(card.name);
+        if (item != null) {
+            return new ItemStack(item);
+        }
+
+        // 3) 稀有度兜底
+        switch (card.rarity) {
+            case ULTIMATE: return new ItemStack(Items.ENCHANTED_GOLDEN_APPLE);
+            case LEGENDARY: return new ItemStack(Items.GOLDEN_APPLE);
+            case RARE: return new ItemStack(Items.DIAMOND);
+            default: return new ItemStack(Items.STONE);
+        }
+    }
+
+    /** 用 "namespace:path" 从原版注册表取物品，取不到返回 null */
+    private static Item itemById(String namespace, String path) {
+        try {
+            Identifier id = Identifier.parse(namespace + ":" + path);
+            Item item = BuiltInRegistries.ITEM.getValue(id);
+            if (item != null && item != Items.AIR) {
+                return item;
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    /** 按卡名关键词挑物品图标，覆盖不到的返回 null */
+    private static Item iconByName(String name) {
+        if (name == null) return null;
+        if (name.contains("龙") || name.contains("弑龙")) return Items.DRAGON_EGG;
+        if (name.contains("末影") || name.contains("珍珠") || name.contains("末地")) return Items.ENDER_PEARL;
+        if (name.contains("烈焰") || name.contains("岩浆") || name.contains("火")) return Items.BLAZE_ROD;
+        if (name.contains("凋零") || name.contains("凋灵")) return Items.WITHER_SKELETON_SKULL;
+        if (name.contains("猪灵") || name.contains("以物易物") || name.contains("谈判")) return Items.GOLD_INGOT;
+        if (name.contains("弓") || name.contains("射") || name.contains("箭")) return Items.BOW;
+        if (name.contains("剑") || name.contains("刃") || name.contains("暴击") || name.contains("破甲")
+                || name.contains("狂战") || name.contains("攻击") || name.contains("杀手")
+                || name.contains("猎手") || name.contains("伤害")) return Items.DIAMOND_SWORD;
+        if (name.contains("跳") || name.contains("摔落") || name.contains("重力")) return Items.RABBIT_FOOT;
+        if (name.contains("疾行") || name.contains("速度") || name.contains("冲刺") || name.contains("迅捷")
+                || name.contains("潜行") || name.contains("移速") || name.contains("灵魂行者")) return Items.GOLDEN_CARROT;
+        if (name.contains("滑翔") || name.contains("鞘翅")) return Items.ELYTRA;
+        if (name.contains("盾") || name.contains("护甲") || name.contains("防御") || name.contains("减伤")
+                || name.contains("硬皮") || name.contains("不动如山")) return Items.SHIELD;
+        if (name.contains("水") || name.contains("深潜") || name.contains("海")) return Items.WATER_BUCKET;
+        if (name.contains("饱食") || name.contains("食物") || name.contains("口粮") || name.contains("素食")
+                || name.contains("料理") || name.contains("腐肉") || name.contains("吃")) return Items.COOKED_BEEF;
+        if (name.contains("挖掘") || name.contains("镐") || name.contains("工具") || name.contains("永不磨损")) return Items.DIAMOND_PICKAXE;
+        if (name.contains("生命") || name.contains("回") || name.contains("再生") || name.contains("复活")
+                || name.contains("血")) return Items.GOLDEN_APPLE;
+        if (name.contains("雷") || name.contains("雷霆")) return Items.END_ROD;
+        if (name.contains("冰") || name.contains("寒") || name.contains("雪")) return Items.ICE;
+        if (name.contains("时间") || name.contains("时光") || name.contains("回溯")) return Items.CLOCK;
+        if (name.contains("感应") || name.contains("雷达") || name.contains("指南针")) return Items.COMPASS;
+        if (name.contains("经验") || name.contains("掉落")) return Items.EXPERIENCE_BOTTLE;
+        if (name.contains("卡") || name.contains("赌")) return Items.ENCHANTED_BOOK;
+        if (name.contains("爆炸") || name.contains("TNT") || name.contains("床爆")) return Items.TNT;
+        if (name.contains("猫") || name.contains("苦力怕")) return Items.GUNPOWDER;
+        if (name.contains("蜘蛛")) return Items.SPIDER_EYE;
+        if (name.contains("钻石")) return Items.DIAMOND;
+        if (name.contains("铁")) return Items.IRON_INGOT;
+        if (name.contains("金")) return Items.GOLD_INGOT;
+        if (name.contains("幸运")) return Items.EMERALD;
+        return null;
+    }
+
+    /** 类别行文字 */
+    private static String categoryText(Card card) {
+        if (card.isExclusive()) {
+            return card.exclusiveLabel().replaceAll("§.", "");
+        }
+        if (card.isInfo()) {
+            return "信息 · " + (card.durationTicks / 20) + "s";
+        }
+        switch (card.type) {
+            case ITEM: return "物品";
+            case MECHANIC: return "机制 · 整局";
+            default: return "数值 · 整局";
+        }
+    }
+
+    /** 卡名颜色：按稀有度 */
+    private static int nameColor(Card card) {
+        if (card.isExclusive()) {
+            return COL_GOLD;
+        }
+        switch (card.rarity) {
+            case ULTIMATE: return 0xFFFF6655;
+            case LEGENDARY: return 0xFFFFB347;
+            case RARE: return 0xFFE08CFF;
+            default: return COL_TEXT;
+        }
+    }
+
+    /** 去掉颜色代码，便于居中计算宽度 */
+    private static String plain(String s) {
+        return s.replaceAll("§.", "");
+    }
+
+    /** 按像素宽度折行绘制 */
+    private static void wrap(GuiGraphicsExtractor g, Font font, String value, int x,
+                             int[] cursor, int maxWidth, int color, int lineHeight) {
+        StringBuilder line = new StringBuilder();
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            String test = line.toString() + c;
+            if (font.width(test) > maxWidth && line.length() > 0) {
+                g.text(font, line.toString(), x, cursor[0], color);
+                cursor[0] += lineHeight;
+                line.setLength(0);
+                line.append(c);
+            } else {
+                line.append(c);
+            }
+        }
+        if (line.length() > 0) {
+            g.text(font, line.toString(), x, cursor[0], color);
+            cursor[0] += lineHeight;
+        }
+    }
+}

@@ -1,0 +1,64 @@
+# 海克斯速通 · UI 仓库
+
+选卡界面（五档卡面）的设计与实现，独立于主 Mod 仓库，方便换电脑继续做 UI。
+
+- 主 Mod 仓库（卡片 / buff / 机制）：`https://github.com/mortying/-mc`
+- 种子库仓库（网页 + 筛种工具）：`https://github.com/mortying/hextech-seed-library`
+- **本仓库（UI）**：`https://github.com/mortying/hextech-ui`
+
+## 目录
+
+| 路径 | 内容 |
+|---|---|
+| `frames/` | 卡面贴图生成器（Python + Pillow）、从原版 jar 提取的真实方块材质、产出图 |
+| `frames/gen_frames3.py` | **当前在用**：v3 生成器，五档材质边框 → `frames/out/` |
+| `frames/gen_anim.py` | 夯级 8 帧流动动画生成器 → `frames/anim_out/` |
+| `frames/gen_frames.py` | v1 旧版生成器（保留备查，已被 v3 取代） |
+| `frames/realtex/` | 原版 16×16 方块纹理（stone / diamond_block / netherite_block / gold_block / end_portal 等） |
+| `frames/out/` | 五档静态卡面 380×452 透明底 PNG |
+| `frames/anim_out/` | 夯级动画 8 帧 |
+| `mod/` | Mod 侧渲染代码与贴图资源，结构与主仓库 `src263/` 对应 |
+| `mod/src/main/java/com/hextech/CardRenderer.java` | 卡面绘制：贴图 + 代码填字 |
+| `mod/src/main/resources/assets/hextech/textures/gui/` | 打进 jar 的卡面 PNG（13 张 = 5 静态 + 8 动画帧） |
+| `参考/` | 用户点头过的设计参考图、UI 规格、miora 设计稿 |
+
+## 五档边框（用户 2026-12-18 已定）
+
+| 档位 | 边框材质 | 文件 |
+|---|---|---|
+| 普通 | 石头 | `card_common.png` |
+| 稀有 | 钻石块 | `card_rare.png` |
+| 传说 | 下界合金块 + 附魔紫光 | `card_legendary.png` |
+| 夯级 | 末地传送门星空（可流动） | `card_ultimate.png` / `card_ultimate_0..7.png` |
+| 专属 | 金块 | `card_exclusive.png` |
+
+设计原则（`参考/UI规格.md`）：
+- MC 原生像素风，克制不花哨；材质边框 + 像素图标 + 中文文案。
+- **卡面内部统一深色底**，不按类别给底色；类别只用一个小像素图标区分。
+- 稀有度只靠边框材质区分，玩家一眼就懂。
+- 参考图里的费用数字、「法术·移动」这类类型行、描述文字都是生图 AI 编的，**不要照抄**。
+
+## 卡面版式（2x 坐标基准 380×452）
+
+```
+稀有度横幅 (32,30,316,28) → 卡名区 (y64,h40) → 插画区 (36,108,308,150)
+→ 类别行 (y266,h26) → 描述框 (32,296,316,126)
+```
+
+贴图已画好边框 / 横幅框 / 插画框 / 描述框（四角 alpha=0），`CardRenderer` 只负责往预留区域里填文字和物品图标。
+
+## 重新生成卡面
+
+```bash
+cd frames
+python gen_frames3.py     # → out/card_*.png
+python gen_anim.py        # → anim_out/card_ultimate_0..7.png
+```
+
+依赖 Pillow。`realtex/` 里的材质来自 `minecraft-26.3-client.jar` 的 `assets/minecraft/textures/block/`。
+
+改完贴图后复制到 `mod/src/main/resources/assets/hextech/textures/gui/`，再回主仓库编译部署。
+
+## 换电脑
+
+见 `换电脑同步协议.md`。暗号：**`pull` = 我要走了（commit + push）**，**`push` = 我到了（fetch + pull）**。

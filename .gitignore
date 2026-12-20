@@ -1,0 +1,27 @@
+# ===== Python 缓存 =====
+__pycache__/
+*.pyc
+*.pyo
+
+# ===== 日志 / 临时文件 =====
+*.log
+*.tmp
+*.bak
+*.swp
+
+# ===== 系统文件 =====
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ===== WorkBuddy 工作数据 =====
+.workbuddy/
+
+# ===== 编译产物 =====
+build/
+build263/
+*.jar
+
+# ===== 反编译临时输出 =====
+*_javap.txt
+*_full.txt
