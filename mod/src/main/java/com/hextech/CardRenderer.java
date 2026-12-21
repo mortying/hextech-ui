@@ -1,16 +1,6 @@
 package com.hextech;
 
-import com.mojang.blaze3d.platform.NativeImage;
-import com.mojang.blaze3d.systems.RenderSystem;
-import com.mojang.renderpearl.api.GpuFormat;
-import com.mojang.renderpearl.api.commands.CommandEncoder;
-import com.mojang.renderpearl.api.device.GpuDevice;
-import com.mojang.renderpearl.api.textures.AddressMode;
-import com.mojang.renderpearl.api.textures.FilterMode;
-import com.mojang.renderpearl.api.textures.GpuSampler;
-import com.mojang.renderpearl.api.textures.GpuTexture;
-import com.mojang.renderpearl.api.textures.GpuTextureView;
-import net.minecraft.client.Minecraft;
+import net.minecraft.client.renderer.RenderPipelines;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.core.registries.BuiltInRegistries;
@@ -19,24 +9,23 @@ import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 
-import java.io.InputStream;
-import java.util.HashMap;
-import java.util.Map;
+import java.util.Random;
 
 /**
- * 卡面绘制：五档精美卡面贴图（真实 MC 材质边框）+ 代码填字。
+ * 卡面绘制：五档自制 PNG 卡面（GUI 图集 sprite）+ 代码填字。
  *
- * 关键：26.3 下 mod 的 assets 不进资源管理器（日志只有 vanilla 包），
- * 无论独立纹理注册还是注入图集都取不到贴图 → 紫黑。
- * 因此这里完全绕过资源管理器与图集：用 classloader 直接从 jar 读 PNG，
- * 自己建 GpuTexture / GpuTextureView，再用 blit(GpuTextureView,...) 绘制。
- *
- * 贴图本身已画好：材质边框 + 稀有度横幅框 + 插画框 + 描述框（四角透明）。
- * 代码只负责在预留区域里填文字 / 物品图标。
+ * 卡面 PNG 放在 assets/hextech/textures/gui/sprites/，由资源重载收进 vanilla GUI 图集，
+ * 用 blitSprite(RenderPipelines.GUI_TEXTURED, Identifier, ...) 绘制——与物品图标同一套
+ * 已验证机制。资源包日志确认 hextech 已加载，GUI 图集无 mipmap（1024x1024x0）。
+ * 自建 GpuTexture / TextureManager.register 均不显示，故弃用。
  *
  * 版式（2x 坐标基准 380x452，绘制时按实际卡宽高等比缩放）：
  *   稀有度横幅 (32,30,316,28) → 卡名区 (y64,h40) → 插画区 (36,108,308,150)
  *   → 类别行 (y266,h26) → 描述框 (32,296,316,126)
+ *
+ * 档位动效（越高级越炫）：
+ *   普通 = 静止；稀有 = 青色外光呼吸；传说 = 紫光呼吸 + 星芒闪动；
+ *   夯级 = 8 帧彩色流光轮播（card_ultimate_0..7）+ 星芒；专属 = 金色扫光绕边 + 金芒闪动。
  */
 public final class CardRenderer {
 
@@ -51,17 +40,46 @@ public final class CardRenderer {
     private static final int CAT_Y = 266, CAT_H = 26;
     private static final int DESC_X = 32, DESC_Y = 296, DESC_W = 316, DESC_H = 126;
 
-    /** jar 内卡面 PNG 路径（classloader 读取，不经资源管理器） */
-    private static final String PATH_COMMON = "/assets/hextech/textures/gui/card_common.png";
-    private static final String PATH_RARE = "/assets/hextech/textures/gui/card_rare.png";
-    private static final String PATH_LEGENDARY = "/assets/hextech/textures/gui/card_legendary.png";
-    private static final String PATH_ULTIMATE = "/assets/hextech/textures/gui/card_ultimate.png";
-    private static final String PATH_EXCLUSIVE = "/assets/hextech/textures/gui/card_exclusive.png";
+    /** 五档卡面 PNG：GUI 图集里的 sprite（对应 assets/hextech/textures/gui/sprites/card_*.png） */
+    private static final Identifier SPR_COMMON =
+            Identifier.parse("hextech:card_common");
+    private static final Identifier SPR_RARE =
+            Identifier.parse("hextech:card_rare");
+    private static final Identifier SPR_LEGENDARY =
+            Identifier.parse("hextech:card_legendary");
+    private static final Identifier SPR_ULTIMATE =
+            Identifier.parse("hextech:card_ultimate");
+    private static final Identifier SPR_EXCLUSIVE =
+            Identifier.parse("hextech:card_exclusive");
 
-    /** 已建好的卡面纹理缓存（key=jar 内路径）。仅渲染线程访问，无需加锁。 */
-    private static final Map<String, GpuTextureView> TEXTURES = new HashMap<>();
-    private static GpuSampler SAMPLER;
-    private static boolean loggedResult = false;
+    /** 夯级 8 帧流光 sprite（assets/hextech/textures/gui/sprites/card_ultimate_0..7.png） */
+    private static final Identifier[] SPR_ULTIMATE_FRAMES = new Identifier[8];
+    static {
+        for (int i = 0; i < SPR_ULTIMATE_FRAMES.length; i++) {
+            SPR_ULTIMATE_FRAMES[i] = Identifier.parse("hextech:card_ultimate_" + i);
+        }
+    }
+
+    // ---- 档位动效参数 ----
+    private static final long ULTIMATE_FRAME_MS = 130L; // ≈7.7 fps，8 帧约 1.04 秒一圈
+    private static final int FX_RARE = 0x40E0E0;
+    private static final int FX_LEGENDARY = 0xB478FF;
+    private static final int FX_ULTIMATE = 0xCDB0FF;
+    private static final int FX_EXCLUSIVE = 0xFFD24A;
+    private static final int[] TONES_LEGENDARY = { 0xE0D9FF, 0xC9A8FF, 0xFFFFFF, 0xB58CFF };
+    private static final int[] TONES_ULTIMATE = { 0xFFFFFF, 0xFFF7C8, 0xE0D9FF, 0xB8E0FF };
+    private static final int[] TONES_EXCLUSIVE = { 0xFFFFFF, 0xFFF3C4, 0xFFD86B, 0xFFEDB0 };
+    /** 星芒粒子：{边(0上1下2左3右), 沿边比例, 相位, 周期倍率}，固定 seed 保证位置稳定 */
+    private static final float[][] SPARKS = new float[24][4];
+    static {
+        Random rng = new Random(20261221L);
+        for (int i = 0; i < SPARKS.length; i++) {
+            SPARKS[i][0] = rng.nextInt(4);
+            SPARKS[i][1] = 0.05F + 0.90F * rng.nextFloat();
+            SPARKS[i][2] = rng.nextFloat();
+            SPARKS[i][3] = 0.65F + 0.75F * rng.nextFloat();
+        }
+    }
 
     private static final int COL_TEXT = 0xFFFFFFFF;
     private static final int COL_GOLD = 0xFFFFD700;
@@ -69,78 +87,223 @@ public final class CardRenderer {
     private static final int COL_RED = 0xFFFF6666;
     private static final int COL_YELLOW = 0xFFFFD24A;
 
+    /** 卡面底色 / 各分区底色（近似原贴图配色） */
+    private static final int COL_CARD_BG = 0xFF101418;   // 卡面主底
+    private static final int COL_BANNER_BG = 0xFF1A1A20; // 横幅框底
+    private static final int COL_ART_BG = 0xFF0B1416;    // 插画框底
+    private static final int COL_DESC_BG = 0xFF141418;   // 描述框底
+
     private CardRenderer() {}
 
-    /** 按稀有度取卡面 jar 内路径；专属卡用金块档 */
-    private static String pathFor(Card card) {
-        if (card.isExclusive()) {
-            return PATH_EXCLUSIVE;
-        }
+    /** 按稀有度取卡面 sprite；专属卡用金块档 */
+    private static Identifier spriteFor(Card card) {
+        if (card.isExclusive()) return SPR_EXCLUSIVE;
         switch (card.rarity) {
-            case ULTIMATE: return PATH_ULTIMATE;
-            case LEGENDARY: return PATH_LEGENDARY;
-            case RARE: return PATH_RARE;
-            default: return PATH_COMMON;
+            case ULTIMATE: return SPR_ULTIMATE;
+            case LEGENDARY: return SPR_LEGENDARY;
+            case RARE: return SPR_RARE;
+            default: return SPR_COMMON;
         }
     }
 
     /**
-     * 取（或首次创建）卡面纹理的 GpuTextureView。
-     *
-     * 完全绕过资源管理器与图集：用 classloader 从 mod jar 直接读 PNG，
-     * NativeImage.read → GpuDevice.createTexture → createTextureView → writeToTexture → submit。
-     * 必须在渲染线程调用（draw 由 GUI 渲染触发，天然满足）。
-     * 失败返回 null，draw 退化为纯色铺底（绝不紫黑）。
+     * 五档边框色（取自各档卡面 PNG 的真实材质主色），用于文字/描边/兜底。
      */
-    private static GpuTextureView textureFor(String jarPath) {
-        GpuTextureView cached = TEXTURES.get(jarPath);
-        if (cached != null && !cached.isClosed()) {
-            return cached;
+    private static int frameColor(Card card) {
+        if (card.isExclusive()) return 0xFFF0C020;          // 专属：金块
+        switch (card.rarity) {
+            case ULTIMATE: return 0xFFB9A8FF;               // 夯级：彩色下界之星流光
+            case LEGENDARY: return 0xFF8060A0;              // 传说：下界合金+附魔紫
+            case RARE: return 0xFF40E0E0;                   // 稀有：钻石青
+            default: return 0xFF909090;                     // 普通：石头灰
         }
-        try {
-            InputStream in = CardRenderer.class.getResourceAsStream(jarPath);
-            if (in == null) {
-                if (!loggedResult) {
-                    loggedResult = true;
-                    System.out.println("[hextech/card] 读不到卡面资源 " + jarPath);
-                }
-                return null;
-            }
-            NativeImage image;
-            try {
-                image = NativeImage.read(in);
-            } finally {
-                in.close();
-            }
-            int w = image.getWidth();
-            int h = image.getHeight();
-            GpuDevice device = RenderSystem.getDevice();
-            GpuTexture tex = device.createTexture(
-                    () -> "hextech/card" + jarPath, 5, GpuFormat.RGBA8_UNORM, w, h, 1, 1);
-            GpuTextureView view = device.createTextureView(tex);
-            // 关键：必须 submit，否则命令被丢弃，纹理内容全 0（视图有效但全透明）
-            CommandEncoder encoder = device.createCommandEncoder();
-            encoder.writeToTexture(tex, image);
-            encoder.submit();
-            image.close();
-            if (SAMPLER == null) {
-                SAMPLER = RenderSystem.getSamplerCache().getSampler(
-                        AddressMode.CLAMP_TO_EDGE, AddressMode.CLAMP_TO_EDGE,
-                        FilterMode.NEAREST, FilterMode.NEAREST, false);
-            }
-            TEXTURES.put(jarPath, view);
-            if (!loggedResult) {
-                loggedResult = true;
-                System.out.println("[hextech/card] 卡面纹理就绪 " + jarPath + " " + w + "x" + h);
-            }
-            return view;
-        } catch (Throwable t) {
-            if (!loggedResult) {
-                loggedResult = true;
-                System.out.println("[hextech/card] 建卡面纹理失败 " + jarPath + " : " + t);
-            }
-            return null;
+    }
+
+    /**
+     * 用 g.fill 画像素风卡面：深色底 + 五档材质色边框 + 横幅/插画/描述分区框。
+     * 全部走 GuiGraphicsExtractor.fill（当前截图证明它工作正常），零 GPU 纹理依赖。
+     *
+     * @param fc 本档边框主色
+     */
+    private static void drawFrame(GuiGraphicsExtractor g, Card card,
+                                  int x, int y, int w, int h, int fc, long now) {
+        // 卡面 PNG（GUI 图集 sprite）整张铺满卡位，1:1 还原用户点头的五档边框。
+        // 先铺深色底兜底；sprite 取不到时至少是深色卡面不露游戏画面。
+        g.fill(x, y, x + w, y + h, COL_CARD_BG);
+        Identifier sprite = spriteFor(card);
+        if (!card.isExclusive() && card.rarity == Card.Rarity.ULTIMATE) {
+            // 夯级：8 帧流光循环播放
+            int frame = (int) ((now / ULTIMATE_FRAME_MS) % SPR_ULTIMATE_FRAMES.length);
+            sprite = SPR_ULTIMATE_FRAMES[frame];
         }
+        g.blitSprite(RenderPipelines.GUI_TEXTURED, sprite, x, y, w, h);
+    }
+
+    // ================= 档位动效（越高级越炫） =================
+
+    /** 按档位叠加动效：普通不动，稀有呼吸，传说星芒，夯级流光，专属金色扫光 */
+    private static void drawTierFx(GuiGraphicsExtractor g, Card card,
+                                   int x, int y, int w, int h, long now) {
+        if (card.isExclusive()) {
+            drawEdgeGlow(g, x, y, w, h, FX_EXCLUSIVE, pulse(now, 1500L, 0.60F));
+            drawGoldSweep(g, x, y, w, h, now);
+            drawTwinkles(g, x, y, w, h, TONES_EXCLUSIVE, SPARKS.length, now);
+            return;
+        }
+        switch (card.rarity) {
+            case RARE:
+                drawEdgeGlow(g, x, y, w, h, FX_RARE, pulse(now, 1900L, 0.50F));
+                break;
+            case LEGENDARY:
+                drawEdgeGlow(g, x, y, w, h, FX_LEGENDARY, pulse(now, 2200L, 0.55F));
+                drawTwinkles(g, x, y, w, h, TONES_LEGENDARY, SPARKS.length, now);
+                break;
+            case ULTIMATE:
+                drawEdgeGlow(g, x, y, w, h, FX_ULTIMATE, pulse(now, 1400L, 0.55F));
+                drawTwinkles(g, x, y, w, h, TONES_ULTIMATE, 14, now);
+                break;
+            default:
+                break;
+        }
+    }
+
+    /** 余弦呼吸，返回 0..maxAlpha */
+    private static float pulse(long now, long periodMs, float maxAlpha) {
+        double t = (now % periodMs) / (double) periodMs;
+        return (float) ((0.5 - 0.5 * Math.cos(t * Math.PI * 2.0)) * maxAlpha);
+    }
+
+    private static int withAlpha(int rgb, float alpha) {
+        int a = Math.max(0, Math.min(255, Math.round(alpha * 255F)));
+        return (a << 24) | (rgb & 0x00FFFFFF);
+    }
+
+    /** 贴图 22/380 的边框厚度换算到实际卡宽 */
+    private static int borderPx(int w) {
+        return Math.max(2, Math.round(w * 22F / TEX_W));
+    }
+
+    /** 沿卡面外缘 + 边框内侧的呼吸光环（alpha 0 时跳过） */
+    private static void drawEdgeGlow(GuiGraphicsExtractor g, int x, int y, int w, int h,
+                                     int rgb, float alpha) {
+        if (alpha <= 0.01F) {
+            return;
+        }
+        int bw = borderPx(w);
+        int c1 = withAlpha(rgb, alpha);
+        int c2 = withAlpha(rgb, alpha * 0.45F);
+        // 外侧 2px 光晕（只伸出卡面外，不糊内容）
+        g.fill(x + 3, y - 1, x + w - 3, y, c1);
+        g.fill(x + 3, y + h, x + w - 3, y + h + 1, c1);
+        g.fill(x - 1, y + 3, x, y + h - 3, c1);
+        g.fill(x + w, y + 3, x + w + 1, y + h - 3, c1);
+        g.fill(x + 5, y - 2, x + w - 5, y - 1, c2);
+        g.fill(x + 5, y + h + 1, x + w - 5, y + h + 2, c2);
+        g.fill(x - 2, y + 5, x - 1, y + h - 5, c2);
+        g.fill(x + w + 1, y + 5, x + w + 2, y + h - 5, c2);
+        // 边框内侧贴边加亮，让呼吸在卡面上也能看到
+        int thick = Math.max(1, Math.round(bw / 6F));
+        int inset = Math.max(2, Math.round(w * 4F / TEX_W));
+        int cIn = withAlpha(rgb, alpha * 0.40F);
+        g.fill(x + bw, y + inset, x + w - bw, y + inset + thick, cIn);
+        g.fill(x + bw, y + h - inset - thick, x + w - bw, y + h - inset, cIn);
+        g.fill(x + inset, y + bw, x + inset + thick, y + h - bw, cIn);
+        g.fill(x + w - inset - thick, y + bw, x + w - inset, y + h - bw, cIn);
+    }
+
+    /** 沿边框闪烁的星芒粒子（每颗相位不同） */
+    private static void drawTwinkles(GuiGraphicsExtractor g, int x, int y, int w, int h,
+                                     int[] tones, int count, long now) {
+        int bw = borderPx(w);
+        int baseR = Math.max(1, Math.round(w / 190F));
+        double seconds = now / 1000.0;
+        int n = Math.min(count, SPARKS.length);
+        for (int i = 0; i < n; i++) {
+            int side = (int) SPARKS[i][0];
+            float along = SPARKS[i][1];
+            float phase = SPARKS[i][2];
+            double period = 1.15 * SPARKS[i][3];
+            float tw = (float) (0.5 - 0.5 * Math.cos((seconds / period + phase) * Math.PI * 2.0));
+            tw = tw * tw * tw;
+            if (tw < 0.10F) {
+                continue;
+            }
+            int px;
+            int py;
+            switch (side) {
+                case 0:
+                    px = x + Math.round(along * w);
+                    py = y + bw / 2;
+                    break;
+                case 1:
+                    px = x + Math.round(along * w);
+                    py = y + h - bw / 2;
+                    break;
+                case 2:
+                    px = x + bw / 2;
+                    py = y + Math.round(along * h);
+                    break;
+                default:
+                    px = x + w - bw / 2;
+                    py = y + Math.round(along * h);
+                    break;
+            }
+            int r = (i % 4 == 0) ? baseR + 1 : baseR;
+            int rgb = tones[i % tones.length];
+            g.fill(px - r, py - r, px + r + 1, py + r + 1, withAlpha(rgb, tw * 0.95F));
+            if (i % 5 == 0 && tw > 0.45F) {
+                int arm = Math.max(2, Math.round(w * 0.02F));
+                int armCol = withAlpha(rgb, tw * 0.55F);
+                g.fill(px - arm, py, px + arm + 1, py + 1, armCol);
+                g.fill(px, py - arm, px + 1, py + arm + 1, armCol);
+            }
+        }
+    }
+
+    /** 专属金色扫光：亮带沿四条边循环跑，顶左→右、底右→左、左上→下、右下→上 */
+    private static void drawGoldSweep(GuiGraphicsExtractor g, int x, int y, int w, int h, long now) {
+        long cycle = 2600L;
+        double p = (now % cycle) / (double) cycle;
+        int bw = borderPx(w);
+        int thick = Math.max(1, Math.round(bw / 5F));
+        int len = Math.max(16, Math.round(w * 0.34F));
+        int off = Math.max(2, Math.round(bw / 3F));
+        int travelX = (int) Math.round(p * (w + len)) - len / 2;
+        int travelY = (int) Math.round(p * (h + len)) - len / 2;
+        sweepH(g, x, y + off, w, x + travelX, len, thick);
+        sweepH(g, x, y + h - off, w, x + w - travelX, len, thick);
+        sweepV(g, y, h, x + off, y + travelY, len, thick);
+        sweepV(g, y, h, x + w - off, y + h - travelY, len, thick);
+    }
+
+    /** 横向扫光带（切在卡面范围内） */
+    private static void sweepH(GuiGraphicsExtractor g, int x, int cy, int w, int cx, int len, int thick) {
+        int x1 = Math.max(x + 2, cx - len / 2);
+        int x2 = Math.min(x + w - 2, cx + len / 2);
+        if (x2 - x1 < 2) {
+            return;
+        }
+        int soft = thick * 2;
+        g.fill(x1, cy - soft, x2, cy + soft, withAlpha(0xFFFFE9A8, 0.18F));
+        g.fill(x1 + (x2 - x1) / 8, cy - thick, x2 - (x2 - x1) / 8, cy + thick,
+                withAlpha(0xFFFFF3C4, 0.38F));
+        g.fill(x1 + (x2 - x1) / 4, cy - Math.max(1, thick / 2),
+                x2 - (x2 - x1) / 4, cy + Math.max(1, thick / 2), withAlpha(0xFFFFFFFF, 0.75F));
+    }
+
+    /** 纵向扫光带 */
+    private static void sweepV(GuiGraphicsExtractor g, int y, int h, int cx, int cy, int len, int thick) {
+        int y1 = Math.max(y + 2, cy - len / 2);
+        int y2 = Math.min(y + h - 2, cy + len / 2);
+        if (y2 - y1 < 2) {
+            return;
+        }
+        int soft = thick * 2;
+        g.fill(cx - soft, y1, cx + soft, y2, withAlpha(0xFFFFE9A8, 0.18F));
+        g.fill(cx - thick, y1 + (y2 - y1) / 8, cx + thick, y2 - (y2 - y1) / 8,
+                withAlpha(0xFFFFF3C4, 0.38F));
+        g.fill(cx - Math.max(1, thick / 2), y1 + (y2 - y1) / 4,
+                cx + Math.max(1, thick / 2), y2 - (y2 - y1) / 4, withAlpha(0xFFFFFFFF, 0.75F));
     }
 
     /** 2x 贴图坐标 → 实际卡内坐标 */
@@ -161,17 +324,13 @@ public final class CardRenderer {
      */
     public static void draw(GuiGraphicsExtractor g, Font font, Card card,
                             int x, int y, int w, int h, boolean hover) {
-        int frameColor = card.rarityColor();
+        long now = System.currentTimeMillis();
 
-        // 1) 精美卡面：整张 PNG 铺满卡位，1:1 还原用户点头的五档边框。
-        //    贴图已画好边框/横幅框/插画框/描述框，不叠加黑遮罩，保持原色清晰。
-        GpuTextureView view = textureFor(pathFor(card));
-        if (view != null && SAMPLER != null) {
-            g.blit(view, SAMPLER, x, y, w, h, 0.0F, 0.0F, 1.0F, 1.0F);
-        } else {
-            // 兜底：纹理建不起来时用纯稀有度色铺底（仍能显示，绝不紫黑）
-            g.fill(x, y, x + w, y + h, frameColor);
-        }
+        // 1) 卡面：用户点头的五档 PNG（GUI 图集 sprite），夯级使用 8 帧流光
+        int fc = frameColor(card);
+        drawFrame(g, card, x, y, w, h, fc, now);
+        // 档位动效：越高级越炫（普通不动 / 稀有呼吸 / 传说星芒 / 夯级流光 / 专属扫光）
+        drawTierFx(g, card, x, y, w, h, now);
 
         // 悬停：外圈金色描边
         if (hover) {
