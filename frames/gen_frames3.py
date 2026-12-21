@@ -159,9 +159,8 @@ def build(kind, phase=0.0):
             tex = tile_fill(tile, W, H, base)
     canvas.paste(tex, (0, 0), rmask(W, H, RADIUS))
 
-    # 边框立体感：外缘压暗 + 内缘高光 + 内框阴影
+    # 边框立体感：内缘高光 + 内框阴影（外缘不再描黑边，避免卡片外多出一圈黑线）
     shade = new_layer(); d = ImageDraw.Draw(shade)
-    d.rounded_rectangle([0, 0, W - 1, H - 1], radius=RADIUS, outline=(0, 0, 0, 190), width=4)
     d.rounded_rectangle([5, 5, W - 6, H - 6], radius=RADIUS - 3, outline=HIGHLIGHT[kind], width=2)
     d.rounded_rectangle([BORDER - 3, BORDER - 3, W - BORDER + 2, H - BORDER + 2],
                         radius=max(RADIUS - 6, 3), outline=(0, 0, 0, 170), width=3)

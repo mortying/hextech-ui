@@ -13,13 +13,15 @@
 | `frames/` | 卡面贴图生成器（Python + Pillow）、从原版 jar 提取的真实方块材质、产出图 |
 | `frames/gen_frames3.py` | **当前在用**：v3 生成器，五档材质边框 → `frames/out/` |
 | `frames/gen_anim.py` | 夯级 8 帧彩色流光生成器（复用 `gen_frames3.render_card`，首帧 == 静态卡面）→ `frames/anim_out/` |
+| `frames/gen_draft.py` | 开局 9 选 3 专属卡池的横版金框卡面底图（380×200）→ `frames/out/card_draft_starter.png` |
 | `frames/gen_frames.py` | v1 旧版生成器（保留备查，已被 v3 取代） |
 | `frames/realtex/` | 原版 16×16 方块纹理（stone / diamond_block / netherite_block / gold_block / end_portal 等） |
 | `frames/out/` | 五档静态卡面 380×452 透明底 PNG |
 | `frames/anim_out/` | 夯级彩色流光动画 8 帧（`card_ultimate_0..7.png`） |
 | `mod/` | Mod 侧渲染代码与贴图资源，结构与主仓库 `src263/` 对应 |
 | `mod/src/main/java/com/hextech/CardRenderer.java` | 卡面绘制：GUI 图集 sprite + 代码填字 + 档位动效 |
-| `mod/src/main/resources/assets/hextech/textures/gui/sprites/` | 当前 CardRenderer 用的 GUI 图集 sprite（5 静态 + 8 夯级动画帧） |
+| `mod/src/main/java/com/hextech/CardScreen.java` | 主选卡界面与开局 9 选 3 界面（文字、图标、选中/悬停态） |
+| `mod/src/main/resources/assets/hextech/textures/gui/sprites/` | 当前 CardRenderer 用的 GUI 图集 sprite（5 静态 + 8 夯级动画帧 + 开局横版卡 `card_draft_starter.png`） |
 | `mod/src/main/resources/assets/hextech/textures/gui/` | 旧方案（自建纹理）同名副本，保留备查，当前代码不读取 |
 | `参考/` | 用户点头过的设计参考图、UI 规格、miora 设计稿 |
 
@@ -59,6 +61,12 @@
 | 专属 | 金色扫光沿四条边循环（2.6s）+ 金芒闪动 + 外光呼吸 |
 
 动效都在 `CardRenderer.drawTierFx` 里用 `GuiGraphicsExtractor.fill` 叠在卡面边框上，不依赖额外帧贴图（除夯级 8 帧）。
+
+## 开局 9 选 3 专属卡池
+
+- 横版金框卡面：`frames/out/card_draft_starter.png`（380×200，金块材质边框 16px + 外发光）。
+- `CardRenderer.drawStarterDraftCard` 负责底图 + 专属动效（呼吸/金色扫光/金芒，按卡序错开相位），`drawDraftIcon` 复用主卡物品图标映射。
+- `CardScreen.drawStarterDraft/drawDraftCard` 填文字：标题行 + 物品图标 + 卡名 + 分隔线 + 描述；选中为绿色描边 +「✓ 已选」，悬停为金白描边，顶部有 3 个已选槽位。
 
 ## 重新生成卡面
 

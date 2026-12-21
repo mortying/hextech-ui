@@ -51,6 +51,9 @@ public final class CardRenderer {
             Identifier.parse("hextech:card_ultimate");
     private static final Identifier SPR_EXCLUSIVE =
             Identifier.parse("hextech:card_exclusive");
+    /** 开局 9 选 3 专属卡池的横版卡面（assets/hextech/textures/gui/sprites/card_draft_starter.png） */
+    private static final Identifier SPR_DRAFT_STARTER =
+            Identifier.parse("hextech:card_draft_starter");
 
     /** 夯级 8 帧流光 sprite（assets/hextech/textures/gui/sprites/card_ultimate_0..7.png） */
     private static final Identifier[] SPR_ULTIMATE_FRAMES = new Identifier[8];
@@ -145,25 +148,68 @@ public final class CardRenderer {
     private static void drawTierFx(GuiGraphicsExtractor g, Card card,
                                    int x, int y, int w, int h, long now) {
         if (card.isExclusive()) {
-            drawEdgeGlow(g, x, y, w, h, FX_EXCLUSIVE, pulse(now, 1500L, 0.60F));
-            drawGoldSweep(g, x, y, w, h, now);
-            drawTwinkles(g, x, y, w, h, TONES_EXCLUSIVE, SPARKS.length, now);
+            drawExclusiveFx(g, x, y, w, h, 22, SPARKS.length, now);
             return;
         }
+        int bw = borderPx(w);
         switch (card.rarity) {
             case RARE:
-                drawEdgeGlow(g, x, y, w, h, FX_RARE, pulse(now, 1900L, 0.50F));
+                drawEdgeGlow(g, x, y, w, h, FX_RARE, pulse(now, 1900L, 0.50F), bw);
                 break;
             case LEGENDARY:
-                drawEdgeGlow(g, x, y, w, h, FX_LEGENDARY, pulse(now, 2200L, 0.55F));
-                drawTwinkles(g, x, y, w, h, TONES_LEGENDARY, SPARKS.length, now);
+                drawEdgeGlow(g, x, y, w, h, FX_LEGENDARY, pulse(now, 2200L, 0.55F), bw);
+                drawTwinkles(g, x, y, w, h, TONES_LEGENDARY, SPARKS.length, now, bw);
                 break;
             case ULTIMATE:
-                drawEdgeGlow(g, x, y, w, h, FX_ULTIMATE, pulse(now, 1400L, 0.55F));
-                drawTwinkles(g, x, y, w, h, TONES_ULTIMATE, 14, now);
+                drawEdgeGlow(g, x, y, w, h, FX_ULTIMATE, pulse(now, 1400L, 0.55F), bw);
+                drawTwinkles(g, x, y, w, h, TONES_ULTIMATE, 14, now, bw);
                 break;
             default:
                 break;
+        }
+    }
+
+    /** 专属档动效（主选卡与开局 9 选 3 共用）；borderTex 为贴图边框厚度（2x 坐标） */
+    private static void drawExclusiveFx(GuiGraphicsExtractor g, int x, int y, int w, int h,
+                                        int borderTex, int twinkles, long now) {
+        int bw = borderPx(w, borderTex);
+        drawEdgeGlow(g, x, y, w, h, FX_EXCLUSIVE, pulse(now, 1500L, 0.60F), bw);
+        drawGoldSweep(g, x, y, w, h, now, bw);
+        drawTwinkles(g, x, y, w, h, TONES_EXCLUSIVE, twinkles, now, bw);
+    }
+
+    /**
+     * 开局 9 选 3 的横版专属卡：金块边框底图 + 与主卡一致的专属动效。
+     * 每张卡按 index 错开相位，9 张一起动时不会齐刷刷同步。
+     */
+    public static void drawStarterDraftCard(GuiGraphicsExtractor g, int x, int y, int w, int h, int index) {
+        long now = System.currentTimeMillis() + index * 317L;
+        g.fill(x, y, x + w, y + h, COL_CARD_BG);
+        g.blitSprite(RenderPipelines.GUI_TEXTURED, SPR_DRAFT_STARTER, x, y, w, h);
+        drawExclusiveFx(g, x, y, w, h, 16, 18, now);
+    }
+
+    /** 开局 9 选 3 小卡上的物品图标（复用主卡的图标映射） */
+    public static void drawDraftIcon(GuiGraphicsExtractor g, Card card, int x, int y, int size) {
+        ItemStack icon;
+        try {
+            icon = iconFor(card);
+        } catch (Throwable t) {
+            // 物品组件尚未绑定时（如进入世界前）静默跳过，绝不拖垮整个界面
+            return;
+        }
+        if (icon == null || icon.isEmpty()) {
+            return;
+        }
+        float scale = Math.max(1.0F, size / 16.0F);
+        try {
+            org.joml.Matrix3x2fStack pose = g.pose();
+            pose.pushMatrix();
+            pose.translate(x + size / 2F, y + size / 2F);
+            pose.scale(scale, scale);
+            g.item(icon, -8, -8);
+            pose.popMatrix();
+        } catch (Throwable ignored) {
         }
     }
 
@@ -180,16 +226,20 @@ public final class CardRenderer {
 
     /** 贴图 22/380 的边框厚度换算到实际卡宽 */
     private static int borderPx(int w) {
-        return Math.max(2, Math.round(w * 22F / TEX_W));
+        return borderPx(w, 22);
+    }
+
+    /** 贴图 texBorder/380 的边框厚度换算到实际卡宽（开局横版小卡用 16） */
+    private static int borderPx(int w, int texBorder) {
+        return Math.max(2, Math.round(w * texBorder / (float) TEX_W));
     }
 
     /** 沿卡面外缘 + 边框内侧的呼吸光环（alpha 0 时跳过） */
     private static void drawEdgeGlow(GuiGraphicsExtractor g, int x, int y, int w, int h,
-                                     int rgb, float alpha) {
+                                     int rgb, float alpha, int bw) {
         if (alpha <= 0.01F) {
             return;
         }
-        int bw = borderPx(w);
         int c1 = withAlpha(rgb, alpha);
         int c2 = withAlpha(rgb, alpha * 0.45F);
         // 外侧 2px 光晕（只伸出卡面外，不糊内容）
@@ -213,8 +263,7 @@ public final class CardRenderer {
 
     /** 沿边框闪烁的星芒粒子（每颗相位不同） */
     private static void drawTwinkles(GuiGraphicsExtractor g, int x, int y, int w, int h,
-                                     int[] tones, int count, long now) {
-        int bw = borderPx(w);
+                                     int[] tones, int count, long now, int bw) {
         int baseR = Math.max(1, Math.round(w / 190F));
         double seconds = now / 1000.0;
         int n = Math.min(count, SPARKS.length);
@@ -261,10 +310,10 @@ public final class CardRenderer {
     }
 
     /** 专属金色扫光：亮带沿四条边循环跑，顶左→右、底右→左、左上→下、右下→上 */
-    private static void drawGoldSweep(GuiGraphicsExtractor g, int x, int y, int w, int h, long now) {
+    private static void drawGoldSweep(GuiGraphicsExtractor g, int x, int y, int w, int h,
+                                      long now, int bw) {
         long cycle = 2600L;
         double p = (now % cycle) / (double) cycle;
-        int bw = borderPx(w);
         int thick = Math.max(1, Math.round(bw / 5F));
         int len = Math.max(16, Math.round(w * 0.34F));
         int off = Math.max(2, Math.round(bw / 3F));
@@ -387,7 +436,12 @@ public final class CardRenderer {
         if (w < 16 || h < 16) {
             return;
         }
-        ItemStack icon = iconFor(card);
+        ItemStack icon;
+        try {
+            icon = iconFor(card);
+        } catch (Throwable t) {
+            return;
+        }
         if (icon == null || icon.isEmpty()) {
             return;
         }
