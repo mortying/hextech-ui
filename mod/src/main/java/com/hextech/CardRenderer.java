@@ -51,6 +51,17 @@ public final class CardRenderer {
             Identifier.parse("hextech:card_ultimate");
     private static final Identifier SPR_EXCLUSIVE =
             Identifier.parse("hextech:card_exclusive");
+    /** 禁卡用的暗灰卡面（由各档卡面去色压暗生成，文件名 card_*_gray.png） */
+    private static final Identifier SPR_COMMON_GRAY =
+            Identifier.parse("hextech:card_common_gray");
+    private static final Identifier SPR_RARE_GRAY =
+            Identifier.parse("hextech:card_rare_gray");
+    private static final Identifier SPR_LEGENDARY_GRAY =
+            Identifier.parse("hextech:card_legendary_gray");
+    private static final Identifier SPR_ULTIMATE_GRAY =
+            Identifier.parse("hextech:card_ultimate_gray");
+    private static final Identifier SPR_EXCLUSIVE_GRAY =
+            Identifier.parse("hextech:card_exclusive_gray");
     /** 开局 9 选 3 专属卡池的横版卡面（assets/hextech/textures/gui/sprites/card_draft_starter.png） */
     private static final Identifier SPR_DRAFT_STARTER =
             Identifier.parse("hextech:card_draft_starter");
@@ -109,6 +120,17 @@ public final class CardRenderer {
         }
     }
 
+    /** 禁卡用的暗灰卡面 sprite；不再播放夯级流光 */
+    private static Identifier spriteForGray(Card card) {
+        if (card.isExclusive()) return SPR_EXCLUSIVE_GRAY;
+        switch (card.rarity) {
+            case ULTIMATE: return SPR_ULTIMATE_GRAY;
+            case LEGENDARY: return SPR_LEGENDARY_GRAY;
+            case RARE: return SPR_RARE_GRAY;
+            default: return SPR_COMMON_GRAY;
+        }
+    }
+
     /**
      * 五档边框色（取自各档卡面 PNG 的真实材质主色），用于文字/描边/兜底。
      */
@@ -129,15 +151,20 @@ public final class CardRenderer {
      * @param fc 本档边框主色
      */
     private static void drawFrame(GuiGraphicsExtractor g, Card card,
-                                  int x, int y, int w, int h, int fc, long now) {
+                                  int x, int y, int w, int h, int fc, long now,
+                                  boolean gray) {
         // 卡面 PNG（GUI 图集 sprite）整张铺满卡位，1:1 还原用户点头的五档边框。
-        // 先铺深色底兜底；sprite 取不到时至少是深色卡面不露游戏画面。
-        g.fill(x, y, x + w, y + h, COL_CARD_BG);
-        Identifier sprite = spriteFor(card);
-        if (!card.isExclusive() && card.rarity == Card.Rarity.ULTIMATE) {
-            // 夯级：8 帧流光循环播放
-            int frame = (int) ((now / ULTIMATE_FRAME_MS) % SPR_ULTIMATE_FRAMES.length);
-            sprite = SPR_ULTIMATE_FRAMES[frame];
+        // 不铺外接矩形底色：卡面四角是透明圆角，铺底会在外圈露出黑边。
+        Identifier sprite;
+        if (gray) {
+            sprite = spriteForGray(card);
+        } else {
+            sprite = spriteFor(card);
+            if (!card.isExclusive() && card.rarity == Card.Rarity.ULTIMATE) {
+                // 夯级：8 帧流光循环播放
+                int frame = (int) ((now / ULTIMATE_FRAME_MS) % SPR_ULTIMATE_FRAMES.length);
+                sprite = SPR_ULTIMATE_FRAMES[frame];
+            }
         }
         g.blitSprite(RenderPipelines.GUI_TEXTURED, sprite, x, y, w, h);
     }
@@ -373,16 +400,38 @@ public final class CardRenderer {
      */
     public static void draw(GuiGraphicsExtractor g, Font font, Card card,
                             int x, int y, int w, int h, boolean hover) {
+        draw(g, font, card, x, y, w, h, hover, false);
+    }
+
+    /**
+     * 带禁卡灰度模式的完整卡面绘制。
+     *
+     * @param gray true = 使用去色压暗的灰色卡面与文字，并关闭档位动效/悬停金边（用于被 ban 的卡）
+     */
+    public static void draw(GuiGraphicsExtractor g, Font font, Card card,
+                            int x, int y, int w, int h, boolean hover, boolean gray) {
+        draw(g, font, card, x, y, w, h, hover, gray, false);
+    }
+
+    /**
+     * 完整卡面绘制，spriteArt=true 时插画区改用预烘焙的物品贴图（GUI sprite）而非真实物品渲染。
+     * 大厅/标题界面还没进世界，物品渲染不可用，卡片收集页需要走这条分支。
+     */
+    public static void draw(GuiGraphicsExtractor g, Font font, Card card,
+                            int x, int y, int w, int h, boolean hover, boolean gray,
+                            boolean spriteArt) {
         long now = System.currentTimeMillis();
 
         // 1) 卡面：用户点头的五档 PNG（GUI 图集 sprite），夯级使用 8 帧流光
         int fc = frameColor(card);
-        drawFrame(g, card, x, y, w, h, fc, now);
-        // 档位动效：越高级越炫（普通不动 / 稀有呼吸 / 传说星芒 / 夯级流光 / 专属扫光）
-        drawTierFx(g, card, x, y, w, h, now);
+        drawFrame(g, card, x, y, w, h, fc, now, gray);
+        // 档位动效：越高级越炫（普通不动 / 稀有呼吸 / 传说星芒 / 夯级流光 / 专属扫光）；禁卡不播放
+        if (!gray) {
+            drawTierFx(g, card, x, y, w, h, now);
+        }
 
-        // 悬停：外圈金色描边
-        if (hover) {
+        // 悬停：外圈金色描边（禁卡不描金边）
+        if (hover && !gray) {
             g.fill(x - 2, y - 2, x + w + 2, y - 1, COL_GOLD);
             g.fill(x - 2, y + h + 1, x + w + 2, y + h + 2, COL_GOLD);
             g.fill(x - 2, y - 1, x - 1, y + h + 1, COL_GOLD);
@@ -393,24 +442,37 @@ public final class CardRenderer {
         int bx = x + sx(BANNER_X, w), by = y + sy(BANNER_Y, h);
         int bw = sx(BANNER_W, w), bh = sy(BANNER_H, h);
         String label = plain(card.rarityLabel());
-        g.centeredText(font, label, bx + bw / 2, by + (bh - 8) / 2, card.rarityColor());
+        // 下移 2px：避免稀有度文字压到横幅上边线
+        g.centeredText(font, label, bx + bw / 2, by + (bh - 8) / 2 + 2,
+                gray ? grayColor(card.rarityColor(), 0.82F) : card.rarityColor());
 
         // 3) 卡名（居中，稀有度色）
         int nameY = y + sy(NAME_Y, h) + (sy(NAME_H, h) - 8) / 2;
-        g.centeredText(font, card.name, x + w / 2, nameY, nameColor(card));
+        int nameCol = nameColor(card);
+        g.centeredText(font, card.name, x + w / 2, nameY,
+                gray ? grayColor(nameCol, 0.86F) : nameCol);
 
         // 4) 插画区：物品图标（插画框已在贴图里）
         int ax = x + sx(ART_X, w), ay = y + sy(ART_Y, h);
         int aw = sx(ART_W, w), ah = sy(ART_H, h);
-        drawArt(g, card, ax, ay, aw, ah);
+        if (spriteArt) {
+            drawArtSprite(g, card, ax, ay, aw, ah);
+        } else {
+            drawArt(g, card, ax, ay, aw, ah);
+        }
+        if (gray) {
+            // 物品图标同样压成灰色并整体压暗，保留轮廓但不抢眼
+            g.fill(ax, ay, ax + aw, ay + ah, 0xA85A5A60);
+        }
 
         // 5) 类别行（图标 + 黄字）
         int cy = y + sy(CAT_Y, h) + (sy(CAT_H, h) - 8) / 2;
         String cat = categoryText(card);
         int catW = font.width(cat);
         int iconX = x + w / 2 - (catW + 12) / 2;
-        g.fill(iconX, cy + 2, iconX + 6, cy + 8, COL_YELLOW);
-        g.text(font, cat, iconX + 12, cy, COL_YELLOW);
+        int catCol = gray ? 0xFF9E9E9E : COL_YELLOW;
+        g.fill(iconX, cy + 2, iconX + 6, cy + 8, catCol);
+        g.text(font, cat, iconX + 12, cy, catCol);
 
         // 6) 描述框：按 / 拆正负面，绿/红（描述框已在贴图里）
         int dboxX = x + sx(DESC_X, w), dboxY = y + sy(DESC_Y, h);
@@ -423,8 +485,111 @@ public final class CardRenderer {
             boolean negative = line.contains("−") || line.contains("-")
                     || (line.contains("耗") && !line.contains("不"))
                     || (line.contains("受伤") && (line.contains("+") || line.contains("＋")));
-            wrap(g, font, line, dx, cursor, maxW, negative ? COL_RED : COL_GREEN, 11);
+            int descCol = gray ? (negative ? 0xFF858585 : 0xFFA8A8A8)
+                    : (negative ? COL_RED : COL_GREEN);
+            wrap(g, font, line, dx, cursor, maxW, descCol, 11);
             cursor[0] += 2;
+        }
+    }
+
+    /** 把任意文字颜色转成去色压暗后的灰色（仅用于禁卡灰度模式）。 */
+    private static int grayColor(int argb, float factor) {
+        int r = (argb >> 16) & 0xFF;
+        int g = (argb >> 8) & 0xFF;
+        int b = argb & 0xFF;
+        int lum = Math.round(0.299F * r + 0.587F * g + 0.114F * b);
+        int v = Math.max(0, Math.min(255, Math.round(lum * factor)));
+        return 0xFF000000 | (v << 16) | (v << 8) | v;
+    }
+
+    /**
+     * 插画区（贴图分支）：用 cardart_&lt;item&gt; 预烘焙 GUI sprite 代替真实物品渲染。
+     * 贴图由 tools/gen_card_art263.py 从原版客户端 jar 提取，标题/大厅界面也能正常显示。
+     */
+    private static void drawArtSprite(GuiGraphicsExtractor g, Card card, int x, int y, int w, int h) {
+        if (w < 16 || h < 16) {
+            return;
+        }
+        Identifier sprite = artSpriteFor(card);
+        float scale = Math.max(1.0F, (h * 0.78F) / 16.0F);
+        int size = Math.max(1, Math.round(16.0F * scale));
+        int px = x + (w - size) / 2;
+        int py = y + (h - size) / 2;
+        try {
+            g.blitSprite(RenderPipelines.GUI_TEXTURED, sprite, px, py, size, size);
+        } catch (Throwable ignored) {
+            int r = Math.min(w, h) / 2 - 4;
+            if (r > 0) {
+                int cx = x + w / 2;
+                int cy = y + h / 2;
+                g.fill(cx - r, cy - r, cx + r, cy + r, card.rarityColor());
+            }
+        }
+    }
+
+    /**
+     * 与图标映射保持一致的 GUI sprite id：hextech:cardart_&lt;物品 id&gt;。
+     * 不构造 ItemStack / 不查注册表——卡片收集页在标题与大厅打开时世界尚未加载。
+     */
+    private static Identifier artSpriteFor(Card card) {
+        return Identifier.parse("hextech:cardart_" + spriteItemPath(card));
+    }
+
+    /** iconFor() 的纯数据版（保持相同的关键词顺序），只用于挑预烘焙贴图，不触碰物品栈。 */
+    private static String spriteItemPath(Card card) {
+        if (card.grantItems != null) {
+            for (String spec : card.grantItems) {
+                if (spec == null || spec.isEmpty()) {
+                    continue;
+                }
+                String[] parts = spec.split(":");
+                if (parts.length >= 3 && "minecraft".equals(parts[0])) {
+                    return parts[1];
+                }
+            }
+        }
+        String n = card.name;
+        if (n != null) {
+            if (n.contains("龙") || n.contains("弑龙")) return "dragon_egg";
+            if (n.contains("末影") || n.contains("珍珠") || n.contains("末地")) return "ender_pearl";
+            if (n.contains("烈焰") || n.contains("岩浆") || n.contains("火")) return "blaze_rod";
+            if (n.contains("凋零") || n.contains("凋灵")) return "wither_skeleton_skull";
+            if (n.contains("猪灵") || n.contains("以物易物") || n.contains("谈判")) return "gold_ingot";
+            if (n.contains("弓") || n.contains("射") || n.contains("箭")) return "bow";
+            if (n.contains("剑") || n.contains("刃") || n.contains("暴击") || n.contains("破甲")
+                    || n.contains("狂战") || n.contains("攻击") || n.contains("杀手")
+                    || n.contains("猎手") || n.contains("伤害")) return "diamond_sword";
+            if (n.contains("跳") || n.contains("摔落") || n.contains("重力")) return "rabbit_foot";
+            if (n.contains("疾行") || n.contains("速度") || n.contains("冲刺") || n.contains("迅捷")
+                    || n.contains("潜行") || n.contains("移速") || n.contains("灵魂行者")) return "golden_carrot";
+            if (n.contains("滑翔") || n.contains("鞘翅")) return "elytra";
+            if (n.contains("盾") || n.contains("护甲") || n.contains("防御") || n.contains("减伤")
+                    || n.contains("硬皮") || n.contains("不动如山")) return "shield";
+            if (n.contains("水") || n.contains("深潜") || n.contains("海")) return "water_bucket";
+            if (n.contains("饱食") || n.contains("食物") || n.contains("口粮") || n.contains("素食")
+                    || n.contains("料理") || n.contains("腐肉") || n.contains("吃")) return "cooked_beef";
+            if (n.contains("挖掘") || n.contains("镐") || n.contains("工具") || n.contains("永不磨损")) return "diamond_pickaxe";
+            if (n.contains("生命") || n.contains("回") || n.contains("再生") || n.contains("复活")
+                    || n.contains("血")) return "golden_apple";
+            if (n.contains("雷") || n.contains("雷霆")) return "end_rod";
+            if (n.contains("冰") || n.contains("寒") || n.contains("雪")) return "ice";
+            if (n.contains("时间") || n.contains("时光") || n.contains("回溯")) return "clock";
+            if (n.contains("感应") || n.contains("雷达") || n.contains("指南针")) return "compass";
+            if (n.contains("经验") || n.contains("掉落")) return "experience_bottle";
+            if (n.contains("卡") || n.contains("赌")) return "enchanted_book";
+            if (n.contains("爆炸") || n.contains("TNT") || n.contains("床爆")) return "tnt";
+            if (n.contains("猫") || n.contains("苦力怕")) return "gunpowder";
+            if (n.contains("蜘蛛")) return "spider_eye";
+            if (n.contains("钻石")) return "diamond";
+            if (n.contains("铁")) return "iron_ingot";
+            if (n.contains("金")) return "gold_ingot";
+            if (n.contains("幸运")) return "emerald";
+        }
+        switch (card.rarity) {
+            case ULTIMATE: return "enchanted_golden_apple";
+            case LEGENDARY: return "golden_apple";
+            case RARE: return "diamond";
+            default: return "stone";
         }
     }
 

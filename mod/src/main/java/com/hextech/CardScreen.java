@@ -11,9 +11,13 @@ import net.minecraft.network.chat.Component;
  * 世界暂停、必须选、30 秒超时；点击卡片本身即选择，无额外按钮。
  */
 public class CardScreen extends Screen {
-    private static final int CARD_W = 190;
-    private static final int CARD_H = 226;
+    private static final int CARD_W = 160;
+    private static final int CARD_H = 190;
     private static final int GAP = 14;
+    /** 卡片下方「换」按钮 */
+    private static final int REROLL_W = 64;
+    private static final int REROLL_H = 16;
+    private static final int REROLL_GAP = 6;
 
     // 像素风配色（ARGB）
     private static final int COL_BG = 0xC8101014;        // 卡片底
@@ -44,13 +48,22 @@ public class CardScreen extends Screen {
     }
 
     private int[] layout() {
-        int w = Math.min(CARD_W, (this.width - 40 - GAP * 2) / 3);
-        if (w < 100) w = 100;
-        int h = Math.min(CARD_H, this.height - 120);
-        if (h < 140) h = 140;
+        int maxW = (this.width - 40 - GAP * 2) / 3;
+        int w = Math.min(CARD_W, maxW);
+        int h = w * CARD_H / CARD_W;
+        int maxH = this.height - 165;
+        if (h > maxH) {
+            h = Math.max(110, maxH);
+            w = h * CARD_W / CARD_H;
+        }
+        if (w < 90) {
+            w = 90;
+            h = w * CARD_H / CARD_W;
+        }
         int left = this.width / 2 - (w * 3 + GAP * 2) / 2;
-        int top = this.height / 2 - h / 2 + 10;
-        if (top < 58) top = 58;
+        // 整块（卡 + 下方按钮 + 倒计时/提示）垂直居中
+        int top = this.height / 2 - (h + 52) / 2;
+        if (top < 56) top = 56;
         return new int[] { left, top, w, h };
     }
 
@@ -74,10 +87,6 @@ public class CardScreen extends Screen {
         boolean exclusive = exclusivePool != null;
 
         int[] l = layout();
-        // 专属抽卡：整块区域画金黄色发光边框（多层半透明模拟外发光）
-        if (exclusive) {
-            drawExclusiveGlow(g, l[0], l[1], l[2], l[3]);
-        }
 
         // 顶部显示本次抽卡的触发原因；专属池用醒目金色标题
         String reason = HexManager.getDrawReason();
@@ -99,19 +108,20 @@ public class CardScreen extends Screen {
             drawCard(g, offer[i], x, l[1], l[2], l[3], hover, i, mouseX, mouseY);
         }
 
+        int controlY = l[1] + l[3] + REROLL_GAP + REROLL_H + 8;
         int countdown = HexManager.getCardCountdown();
         if (countdown > 0) {
             int seconds = (countdown + 19) / 20;
-            text(g, "§e" + seconds + " 秒后随机选择", this.width / 2, l[1] + l[3] + 12, 0xFFDDDDDD, true);
+            text(g, "§e" + seconds + " 秒后随机选择", this.width / 2, controlY, 0xFFDDDDDD, true);
         } else {
             // 专属池不限时：不会随机代选，必须玩家自己点
-            text(g, "§e不限时 · 请手动选择", this.width / 2, l[1] + l[3] + 12, 0xFFDDDDDD, true);
+            text(g, "§e不限时 · 请手动选择", this.width / 2, controlY, 0xFFDDDDDD, true);
         }
         if (locked) {
-            text(g, "§c防误触保护中 · 0.5 秒后可选择", this.width / 2, l[1] + l[3] + 26, COL_GRAY, true);
+            text(g, "§c防误触保护中 · 0.5 秒后可选择", this.width / 2, controlY + 14, COL_GRAY, true);
         } else {
-            text(g, "§7[1/2/3] 选卡 · 卡片右上「换」可重抽一次 · G 卡组",
-                    this.width / 2, l[1] + l[3] + 26, COL_GRAY, true);
+            text(g, "§7[1/2/3] 选卡 · 卡片下方「换」可重抽一次 · G 卡组",
+                    this.width / 2, controlY + 14, COL_GRAY, true);
         }
     }
 
@@ -122,20 +132,6 @@ public class CardScreen extends Screen {
         if ("end".equals(pool)) return "末地专属卡池";
         if ("starter".equals(pool)) return "开局专属卡池";
         return "专属卡池";
-    }
-
-    /** 金黄色发光边框：由外到内多层递减透明度的金色，模拟 #FFD700 外发光 */
-    private void drawExclusiveGlow(GuiGraphicsExtractor g, int x, int y, int w, int h) {
-        int[][] glow = {
-            { 6, 0x1AFFD700 }, { 5, 0x33FFD700 }, { 4, 0x55FFD700 },
-            { 3, 0x88FFD700 }, { 2, 0xCCFFD700 }, { 1, 0xFFFFD700 }
-        };
-        for (int[] layer : glow) {
-            int d = layer[0];
-            g.fill(x - d, y - d, x + w + d, y + h + d, layer[1]);
-        }
-        // 抠出内部，让发光只留在边框上
-        g.fill(x, y, x + w, y + h, COL_BG);
     }
 
     /** 沿矩形画 t 像素粗的描边（只画四条边，不填充内部） */
@@ -253,19 +249,23 @@ public class CardScreen extends Screen {
         // 卡面：五档材质边框贴图（透明底）+ 代码填字
         CardRenderer.draw(g, this.font, card, x, y, w, h, hover);
 
-        // 每张卡右上角的「换一次」按钮
+        // 每张卡下方一个简单的「换」按钮（重抽一次）
         boolean used = HexManager.hasRerolledOffer(index);
-        int bx = x + w - 26;
-        int by = y + 2;
-        boolean bhover = !lockedNow && !used && mouseX >= bx && mouseX < bx + 22
-                && mouseY >= by && mouseY < by + 16;
-        g.fill(bx, by, bx + 22, by + 16, used ? 0xFF333333 : (bhover ? 0xFFFFD700 : 0xFF666677));
-        g.centeredText(this.font, used ? "已" : "换", bx + 11, by + 3,
-                used ? 0xFF888888 : 0xFFFFFFFF);
-
-        // 悬停提示
-        String hint = hover ? "§e§l▶ 点击选择" : "§8点击选择";
-        g.text(this.font, hint, x + w / 2 - this.font.width(hint) / 2, y + h + 3, COL_TEXT);
+        int bw = Math.min(REROLL_W, w);
+        int bx = x + (w - bw) / 2;
+        int by = y + h + REROLL_GAP;
+        boolean bhover = !lockedNow && !used && mouseX >= bx && mouseX < bx + bw
+                && mouseY >= by && mouseY < by + REROLL_H;
+        int bg = used ? 0xFF232327 : (bhover ? 0xFF4A4A57 : 0xFF33333C);
+        g.fill(bx, by, bx + bw, by + REROLL_H, bg);
+        int edgeL = used ? 0xFF3A3A40 : (bhover ? 0xFFFFE066 : 0xFF8A8A98);
+        int edgeD = used ? 0xFF18181C : 0xFF15151A;
+        g.fill(bx, by, bx + bw, by + 1, edgeL);
+        g.fill(bx, by, bx + 1, by + REROLL_H, edgeL);
+        g.fill(bx, by + REROLL_H - 1, bx + bw, by + REROLL_H, edgeD);
+        g.fill(bx + bw - 1, by, bx + bw, by + REROLL_H, edgeD);
+        g.centeredText(this.font, used ? "已换" : "换", bx + bw / 2, by + (REROLL_H - 8) / 2,
+                used ? 0xFF777777 : 0xFFFFFFFF);
     }
 
     private void drawWrapped(GuiGraphicsExtractor g, String value, int x, int[] cursor,
@@ -298,9 +298,12 @@ public class CardScreen extends Screen {
     }
 
     private boolean inRerollButton(int index, double mouseX, double mouseY, int[] l) {
-        int bx = l[0] + index * (l[2] + GAP) + l[2] - 26;
-        int by = l[1] + 2;
-        return mouseX >= bx && mouseX < bx + 22 && mouseY >= by && mouseY < by + 16;
+        int x = l[0] + index * (l[2] + GAP);
+        int bw = Math.min(REROLL_W, l[2]);
+        int bx = x + (l[2] - bw) / 2;
+        int by = l[1] + l[3] + REROLL_GAP;
+        return mouseX >= bx && mouseX < bx + bw
+                && mouseY >= by && mouseY < by + REROLL_H;
     }
 
     @Override

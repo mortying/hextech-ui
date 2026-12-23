@@ -21,7 +21,7 @@
 | `mod/` | Mod 侧渲染代码与贴图资源，结构与主仓库 `src263/` 对应 |
 | `mod/src/main/java/com/hextech/CardRenderer.java` | 卡面绘制：GUI 图集 sprite + 代码填字 + 档位动效 |
 | `mod/src/main/java/com/hextech/CardScreen.java` | 主选卡界面与开局 9 选 3 界面（文字、图标、选中/悬停态） |
-| `mod/src/main/resources/assets/hextech/textures/gui/sprites/` | 当前 CardRenderer 用的 GUI 图集 sprite（5 静态 + 8 夯级动画帧 + 开局横版卡 `card_draft_starter.png`） |
+| `mod/src/main/resources/assets/hextech/textures/gui/sprites/` | 当前 CardRenderer 用的 GUI 图集 sprite（5 静态 + 8 夯级动画帧 + 开局横版卡 `card_draft_starter.png` + 5 张禁卡灰阶卡面 `card_*_gray.png`） |
 | `mod/src/main/resources/assets/hextech/textures/gui/` | 旧方案（自建纹理）同名副本，保留备查，当前代码不读取 |
 | `参考/` | 用户点头过的设计参考图、UI 规格、miora 设计稿 |
 
