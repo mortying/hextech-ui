@@ -1,13 +1,13 @@
 # -*- coding: utf-8 -*-
 """
-卡面边框贴图生成器 v3 —— 用真实 MC 方块纹理平铺边框（用户 2026-12-20 参考图）
+卡面边框贴图生成器 v3 —— 连续材质边框（稀有/传说/专属已从方块平铺改为 256px 渐变材质）
 
-五档材质（原版 16x16 纹理，从 minecraft-26.3-client.jar 提取）：
+五档材质：
   common     石头 stone.png
-  rare       钻石块 diamond_block.png
-  legendary  下界合金块 netherite_block.png（紫色附魔光 + 粒子）
+  rare       rare_smooth.png（青色连续渐变 + 细颗粒）
+  legendary  legendary_smooth.png（深紫连续渐变 + 附魔光 + 粒子）
   ultimate   彩色下界之星配色流光（程序生成，色值取自下界之星参考图）
-  exclusive  金块 gold_block.png  （专属卡专用，第 5 张）
+  exclusive  exclusive_smooth.png（金色连续渐变 + 抛光 + 金光）
 
 档位递进（越高级越炫酷）：普通=无光效 → 稀有=弱外光+少量星点 → 传说=附魔光+粒子
 → 夯级=彩色流光+密星芒+四角星 → 专属=强金光+抛光反光+密金芒+大四角星
@@ -42,10 +42,10 @@ DESC_R = 8
 # 档位 -> (纹理文件, 横幅底色, 横幅描边, 内部底色, 插画底, 描述框底, 描述框描边, 外发光色/强度)
 THEMES = {
     'common':    ('stone.png',       (52, 52, 56),   (150, 150, 156), (18, 18, 22), (11, 11, 14), (24, 24, 29), (110, 110, 118), None),
-    'rare':      ('diamond.png',     (10, 74, 82),   (110, 240, 230), (13, 26, 30), (8, 16, 19), (17, 34, 38), (70, 200, 192),  ((80, 235, 220), 6, 0.40)),
-    'legendary': ('netherite.png',   (48, 30, 66),   (200, 130, 255), (24, 16, 30), (14, 9, 18), (34, 23, 40), (170, 120, 210), ((185, 100, 255), 10, 0.68)),
+    'rare':      ('rare_smooth.png',      (10, 74, 82),   (110, 240, 230), (13, 26, 30), (8, 16, 19), (17, 34, 38), (70, 200, 192),  ((80, 235, 220), 6, 0.40)),
+    'legendary': ('legendary_smooth.png', (48, 30, 66),   (200, 130, 255), (24, 16, 30), (14, 9, 18), (34, 23, 40), (170, 120, 210), ((185, 100, 255), 10, 0.68)),
     'ultimate':  ('__starflow__',    (34, 28, 76),   (226, 216, 255), (14, 13, 32), (8, 8, 20), (20, 19, 42), (150, 142, 232), ((205, 175, 255), 10, 0.75)),
-    'exclusive': ('gold.png',        (86, 62, 6),    (255, 224, 90),  (26, 20, 8),  (16, 12, 5), (34, 27, 10), (220, 180, 50),  ((255, 214, 90), 11, 0.90)),
+    'exclusive': ('exclusive_smooth.png', (86, 62, 6),    (255, 224, 90),  (26, 20, 8),  (16, 12, 5), (34, 27, 10), (220, 180, 50),  ((255, 214, 90), 11, 0.90)),
 }
 
 # 档位越高，边框内缘高光越亮（越"贵"）
@@ -361,6 +361,21 @@ TIER_SPARKLES = {
                       corner_stars=4, corner_arm=9),
 }
 
+def make_gray(img):
+    """禁卡模式用的去色压暗版本（与游戏内 CardRenderer 的灰度观感一致）。"""
+    col = img.convert('RGBA')
+    px = col.load()
+    for y in range(H):
+        for x in range(W):
+            r, g, b, a = px[x, y]
+            if a == 0:
+                continue
+            lum = 0.299 * r + 0.587 * g + 0.114 * b
+            v = max(0, min(255, int(lum * 0.55) + 4))
+            px[x, y] = (max(0, v - 3), v, min(255, v + 2), a)
+    return col
+
+
 def render_card(kind, phase=0.0):
     """按档位叠完所有静态效果后的最终卡面（gen_anim.py 也复用它出动画帧）。"""
     img = build(kind, phase)
@@ -383,6 +398,7 @@ if __name__ == '__main__':
         img = render_card(kind)
         path = os.path.join(OUT, 'card_%s.png' % kind)
         img.save(path)
+        make_gray(img).save(os.path.join(OUT, 'card_%s_gray.png' % kind))
         px = img.load()
         print('%s  四角alpha=%s' % (os.path.basename(path),
                                  [px[0, 0][3], px[W - 1, 0][3], px[0, H - 1][3], px[W - 1, H - 1][3]]))
